@@ -37,6 +37,39 @@ internal static class Program
     private static void Run()
     {
         Check("final assembly has no Jotunn dependency", () => Assert(!Mod.GetReferencedAssemblies().Any(a => a.Name == "Jotunn")));
+        Check("reference row reuse detects changed fields and in-place changes to ordered costs", () =>
+        {
+            Type store = Mod.GetType("HarnessPrefabs.PrefabRuleStore", true);
+            object rule = Activator.CreateInstance(Mod.GetType("HarnessPrefabs.PrefabRule", true));
+            object Snapshot() => store.GetMethod("ToReferenceEntry", StaticPrivate).Invoke(null, new[] { "Test", rule });
+            bool MatchesRow(object saved) => (bool)store.GetMethod("SameReferenceValues", StaticPrivate)
+                .Invoke(null, new[] { saved, Snapshot() });
+            object empty = Snapshot();
+            Assert(MatchesRow(empty));
+            IList costs = (IList)rule.GetType().GetProperty("Requirements").GetValue(rule);
+            foreach (string name in new[] { "Wood", "Stone" })
+            {
+                object cost = Activator.CreateInstance(Mod.GetType("HarnessPrefabs.PrefabRequirement", true));
+                cost.GetType().GetProperty("Item").SetValue(cost, name);
+                costs.Add(cost);
+            }
+            Assert(!MatchesRow(empty));
+            object original = Snapshot();
+            Assert(MatchesRow(original));
+            costs[0].GetType().GetProperty("Amount").SetValue(costs[0], 2);
+            Assert(!MatchesRow(original));
+            object changed = Snapshot();
+            (costs[0], costs[1]) = (costs[1], costs[0]);
+            Assert(!MatchesRow(changed));
+            costs.Clear();
+            Assert(MatchesRow(empty));
+            foreach (string field in new[] { "Category", "CraftingStation" })
+            {
+                object saved = Snapshot();
+                rule.GetType().GetProperty(field).SetValue(rule, "Changed");
+                Assert(!MatchesRow(saved));
+            }
+        });
         Check("cloth filtering preserves valid references, nulls, order and duplicates without changing its input", () =>
         {
             object valid = UninitializedGameObject("MagicaClothV2", "MagicaCloth2.MagicaCapsuleCollider");

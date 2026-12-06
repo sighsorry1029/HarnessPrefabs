@@ -45,6 +45,7 @@ internal static class PrefabBuildManager
         RemoveAddedPieces(ObjectDB.instance ? GetHammerPieceTable() : null);
         PrefabCategoryRegistry.Clear();
         PrefabPlacementPatchRegistry.Clear();
+        PrefabRuleStore.ClearReferenceRows();
         PrefabIconRenderer.Release();
         PrefabAssetResolver.Release();
         HarnessPrefabsSfxManager.Reset();

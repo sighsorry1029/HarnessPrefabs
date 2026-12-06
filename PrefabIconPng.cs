@@ -1,7 +1,5 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using BepInEx;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -16,40 +14,10 @@ internal static class PrefabIconPng
         (Func<Texture2D, byte[], bool>)Delegate.CreateDelegate(typeof(Func<Texture2D, byte[], bool>),
             typeof(ImageConversion).GetMethod("LoadImage", new[] { typeof(Texture2D), typeof(byte[]) })!);
 
-    internal static string PathFor(BepInPlugin? owner, string prefab, string framing)
+    internal static string PathFor(BepInPlugin? owner, GameObject prefab, string id, string framing)
     {
-        string version = owner?.Version.ToString() ?? global::Version.GetVersionString();
-        string name = FileNamePart(prefab);
-        bool lossy = name != prefab;
-        if (owner != null)
-        {
-            string guid = FileNamePart(owner.GUID, allowDots: true);
-            lossy |= guid != owner.GUID;
-            name += "-" + guid;
-        }
-        name += $"-{version}-{framing}";
-        if (lossy)
-        {
-            string key = string.Join("\0", prefab, owner?.GUID, version, framing);
-            using var sha = SHA256.Create();
-            name += "-" + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key)), 0, 8).Replace("-", "");
-        }
-        return Path.Combine(Utils.GetSaveDataPath(FileHelpers.FileSource.Local), "HarnessPrefabs", "CachedIcons", "r5", name + ".png");
-    }
-
-    private static string FileNamePart(string value, bool allowDots = false)
-    {
-        if (value.Length == 0) return "_";
-        var prefix = value.ToCharArray(0, Math.Min(value.Length, 48));
-        for (int i = 0; i < prefix.Length; i++)
-        {
-            char c = prefix[i];
-            if (!char.IsLetterOrDigit(c) && c != '_' && c != '-' && !(allowDots && c == '.')) prefix[i] = '_';
-        }
-        // Both parts, the version, framing and optional hash must fit a single filename even in UTF-8.
-        int length = prefix.Length;
-        while (Encoding.UTF8.GetByteCount(prefix, 0, length) > 88) length--;
-        return new string(prefix, 0, length);
+        string key = RenderIconCache.Key(prefab, id, framing, owner?.GUID ?? "");
+        return Path.Combine(RenderIconCache.DirectoryPath(), key + ".png");
     }
 
     internal static Sprite? Read(string path)
@@ -75,7 +43,7 @@ internal static class PrefabIconPng
                 !Array.Exists(texture.GetPixels32(), pixel => pixel.a > 0)) return null;
             // Hammer exposes this texture on Piece.m_icon, including to other mods that read its pixels.
             var sprite = Sprite.Create(texture, new Rect(0, 0, Size, Size), new Vector2(.5f, .5f));
-            if (sprite != null) texture = null;
+            if (sprite != null) { texture = null; RenderIconCache.Touch(path); }
             return sprite;
         }
         catch (Exception error) { HarnessPrefabsPlugin.Log.LogDebug("Icon cache read: " + error.Message); return null; }

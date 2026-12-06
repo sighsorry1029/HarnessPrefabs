@@ -189,7 +189,7 @@ internal sealed class PrefabIconRenderer : MonoBehaviour
         {
             try
             {
-                path = PrefabIconPng.PathFor(_sources.GetOwner(prefab), prefab.name, "Hammer");
+                path = PrefabIconPng.PathFor(_sources.GetOwner(prefab), prefab, prefab.name, "Hammer");
                 var cached = PrefabIconPng.Read(path);
                 if (cached != null) return cached;
             }

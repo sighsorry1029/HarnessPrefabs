@@ -46,6 +46,9 @@ internal static class PrefabRuleStore
     private static Dictionary<string, PrefabRule> _activeRules = new(StringComparer.Ordinal);
     private static List<PrefabDiscovery> _lastDiscoveries = new();
     private static string? _lastSyncedRulesPayload;
+    private static Dictionary<string, (PrefabRuleEntry Entry, string Yaml)> _referenceRows = new(StringComparer.Ordinal);
+
+    internal static void ClearReferenceRows() => _referenceRows.Clear();
 
     public static string RulesDirectory => Path.Combine(Paths.ConfigPath, HarnessPrefabsPlugin.ModName);
     public static string RulesPath => Path.Combine(RulesDirectory, OverrideFileName);
@@ -484,7 +487,9 @@ internal static class PrefabRuleStore
         IReadOnlyDictionary<string, string> owners = PrefabOwnerCatalog.GetOwnerNames(
             includedDiscoveries.Select(discovery => discovery.Name));
 
-        bool wroteAny = false;
+        // Only reuse the YAML for an identical projected row. Owners, ordering and
+        // the file comparison must still reflect late registrations and edits.
+        Dictionary<string, (PrefabRuleEntry Entry, string Yaml)> nextRows = new(includedDiscoveries.Count, StringComparer.Ordinal);
         foreach (IGrouping<string, PrefabDiscovery> section in includedDiscoveries
                      .GroupBy(
                          discovery => owners.TryGetValue(discovery.Name, out string ownerName)
@@ -500,14 +505,18 @@ internal static class PrefabRuleStore
 
             foreach (PrefabDiscovery discovery in section.OrderBy(discovery => discovery.Name, StringComparer.OrdinalIgnoreCase))
             {
-                string yaml = SparseSerializer.Serialize(new[] { ToReferenceEntry(discovery.Name, rules[discovery.Name]) })
-                    .TrimEnd('\r', '\n');
+                PrefabRuleEntry entry = ToReferenceEntry(discovery.Name, rules[discovery.Name]);
+                string yaml = _referenceRows.TryGetValue(discovery.Name, out var previous) &&
+                              SameReferenceValues(previous.Entry, entry)
+                    ? previous.Yaml
+                    : SparseSerializer.Serialize(new[] { entry }).TrimEnd('\r', '\n');
+                nextRows[discovery.Name] = (entry, yaml);
                 builder.AppendLine(yaml);
-                wroteAny = true;
             }
         }
 
-        return wroteAny ? builder.ToString() : GeneratedHeader("reference");
+        _referenceRows = nextRows;
+        return builder.ToString();
     }
 
     private static int GetOwnerSortBucket(string ownerName)
@@ -518,6 +527,38 @@ internal static class PrefabRuleStore
         }
 
         return string.Equals(ownerName, PrefabOwnerCatalog.UnknownOwnerName, StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+    }
+
+    // Prefab is already matched by the ordinal dictionary key. The requirements
+    // are cloned by ToReferenceEntry so in-place edits cannot mutate the snapshot.
+    private static bool SameReferenceValues(PrefabRuleEntry a, PrefabRuleEntry b)
+    {
+        if (a.Enabled != b.Enabled || a.Category != b.Category || a.CraftingStation != b.CraftingStation)
+        {
+            return false;
+        }
+
+        if (a.Requirements == null || b.Requirements == null)
+        {
+            return a.Requirements == b.Requirements;
+        }
+
+        if (a.Requirements.Count != b.Requirements.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < a.Requirements.Count; i++)
+        {
+            PrefabRequirement left = a.Requirements[i];
+            PrefabRequirement right = b.Requirements[i];
+            if (left.Item != right.Item || left.Amount != right.Amount)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static PrefabRuleEntry ToReferenceEntry(string prefabName, PrefabRule rule)
