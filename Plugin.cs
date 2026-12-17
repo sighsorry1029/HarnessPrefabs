@@ -15,7 +15,7 @@ namespace HarnessPrefabs;
 public sealed class HarnessPrefabsPlugin : BaseUnityPlugin
 {
     internal const string ModName = "HarnessPrefabs";
-    internal const string ModVersion = "1.1.8";
+    internal const string ModVersion = "1.1.9";
     internal const string Author = "sighsorry";
     internal const string ModGuid = "sighsorry.valheim.harnessprefabs";
     internal const string MoreVanillaBuildPrefabsGuid = "Searica.Valheim.MoreVanillaBuildPrefabs";
@@ -91,6 +91,7 @@ public sealed class HarnessPrefabsPlugin : BaseUnityPlugin
             HarnessPrefabsConsoleCommands.Register();
             SyncedRules.ValueChanged += OnSyncedRulesChanged;
             SyncedConfig.SourceOfTruthChanged += OnSourceOfTruthChanged;
+            Game.m_playerInitialSpawn += SeasonalPieces.RefreshUnlocks;
 
             _harmony.PatchAll(typeof(HarnessPrefabsPlugin).Assembly);
             SetupConfigWatcher();
@@ -125,6 +126,7 @@ public sealed class HarnessPrefabsPlugin : BaseUnityPlugin
         {
             ShowHarnessPrefabTabs.SettingChanged -= OnHarnessHammerVisibilityChanged;
         }
+        Game.m_playerInitialSpawn -= SeasonalPieces.RefreshUnlocks;
         PrefabLocalizationOverrideManager.Dispose();
         PrefabCategoryRegistry.Dispose();
         PrefabBuildManager.EndPrefabEpoch(ZNetScene.instance);

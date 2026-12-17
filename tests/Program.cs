@@ -63,13 +63,15 @@ internal static class Program
             Assert(!MatchesRow(changed));
             costs.Clear();
             Assert(MatchesRow(empty));
+            rule.GetType().GetProperty("Access").SetValue(rule, Enum.Parse(rule.GetType().GetProperty("Access").PropertyType, "Public"));
             foreach (string field in new[] { "Category", "CraftingStation" })
             {
                 object saved = Snapshot();
-                rule.GetType().GetProperty(field).SetValue(rule, "Changed");
+                rule.GetType().GetProperty(field).SetValue(rule, "Crafting");
                 Assert(!MatchesRow(saved));
             }
         });
+        CheckPrefabRules();
         Check("cloth filtering preserves valid references, nulls, order and duplicates without changing its input", () =>
         {
             object valid = UninitializedGameObject("MagicaClothV2", "MagicaCloth2.MagicaCapsuleCollider");
@@ -315,6 +317,101 @@ internal static class Program
             }
             finally { ActiveHandFixture = null; }
         }
+    }
+
+    private static void CheckPrefabRules()
+    {
+        Type store = Mod.GetType("HarnessPrefabs.PrefabRuleStore", true);
+        Type discovery = Mod.GetType("HarnessPrefabs.PrefabDiscovery", true);
+        object Invoke(string name, params object[] args) => store.GetMethod(name, StaticPrivate).Invoke(null, args);
+        object Field(object obj, string name) => obj.GetType().GetProperty(name).GetValue(obj);
+        Array Discover(string name, bool seasonal = false)
+        {
+            var item = Activator.CreateInstance(discovery);
+            discovery.GetProperty("Name").SetValue(item, name);
+            discovery.GetProperty("IsSeasonal").SetValue(item, seasonal);
+            discovery.GetProperty("Access").SetValue(item, Enum.Parse(discovery.GetProperty("Access").PropertyType, "Admin"));
+            Array list = Array.CreateInstance(discovery, 1);
+            list.SetValue(item, 0);
+            return list;
+        }
+        IDictionary Read(Array list, string yaml) => (IDictionary)Invoke("BuildRulesFromSyncedPayload", list, yaml);
+        object Rule(string fields) => Read(Discover("Beech1"), "- prefab: Beech1\n  " + fields)["Beech1"];
+        Check("native seasonal entries export only their calendar setting and sync only explicit changes", () =>
+        {
+            const string name = "piece_maypole";
+            var list = Discover(name, seasonal: true);
+            var defaults = Read(list, "[]");
+            Assert(!((string)Invoke("SerializePolicy", defaults, list)).Contains(name));
+            var server = Read(list, "- prefab: piece_maypole\n  season: ALWAYS");
+            var client = Read(list, (string)Invoke("SerializePolicy", server, list));
+            string full = (string)Invoke("SerializeFull", client);
+            Assert(full.Replace("\r", "").Trim() == "- prefab: piece_maypole\n  season: always");
+            var before = Invoke("ToReferenceEntry", name, defaults[name]);
+            var after = Invoke("ToReferenceEntry", name, client[name]);
+            Assert((string)Field(before, "Season") == "vanilla" && !(bool)Invoke("SameReferenceValues", before, after));
+        });
+        Check("invalid or mixed seasonal rules preserve vanilla and ordinary rules cannot gain season access", () =>
+        {
+            var list = Discover("piece_maypole", seasonal: true);
+            foreach (string fields in new[] { "season: never", "season: 1", "season: always\n  access: admin",
+                         "season: always\n  enabled: false", "usage: [Seasonal]", "season: always\n  requirements: []" })
+            {
+                var rules = Read(list, "- prefab: piece_maypole\n  " + fields);
+                Assert(((string)Invoke("SerializeFull", rules)).Contains("season: vanilla"));
+            }
+            Assert(Field(Rule("season: always"), "Access").ToString() == "Admin");
+        });
+        Check("usage alone cannot publish a tree, and unknown names cannot grant access", () =>
+        {
+            Assert(Field(Rule("usage: [Building, Floor]"), "Access").ToString() == "Admin");
+            foreach (string fields in new[] { "access: publi", "category: Harness Naturr", "adminGroup: Propss",
+                         "access: public\n  usage: [Building, Florr]", "access: public\n  usage: [4]", "access: public\n  usage: []",
+                         "access: public\n  usage: Floor", "access: public\n  usage: [Building, {tag: Floor}]" })
+                Assert(Field(Rule(fields), "Access").ToString() == "Hidden");
+        });
+        Check("legacy categories, explicit access and disabled rules retain their precedence", () =>
+        {
+            Assert(Field(Rule("category: Furniture"), "Access").ToString() == "Public");
+            var admin = Rule("category: Furniture\n  access: admin\n  adminGroup: Structures");
+            Assert(Field(admin, "Access").ToString() == "Admin" && (string)Field(admin, "AdminGroup") == "Harness Structures");
+            Assert(Field(Rule("enabled: false\n  access: public"), "Access").ToString() == "Hidden");
+        });
+        Check("server policy and generated YAML preserve multiple filters and omit legacy categories from files", () =>
+        {
+            var list = Discover("Beech1");
+            var source = Read(list, "- prefab: Beech1\n  access: public\n  usage: [floor, Building, Floor]");
+            string payload = (string)Invoke("SerializePolicy", source, list);
+            var client = Read(list, payload);
+            Assert(Field(client["Beech1"], "Access").ToString() == "Public");
+            Assert((Piece.UsageTagFlags)Field(client["Beech1"], "Usage") == (Piece.UsageTagFlags.Building | Piece.UsageTagFlags.Floor));
+            string full = (string)Invoke("SerializeFull", client);
+            Assert(full.Contains("usage:") && !full.Contains("category:") && !full.Contains("adminGroup:"));
+            var copy = Read(list, full);
+            Assert(Field(copy["Beech1"], "Usage").Equals(Field(source["Beech1"], "Usage")));
+        });
+        Check("usage-only changes replace defaults through sync and invalidate cached reference rows", () =>
+        {
+            const string name = "blackmarble_tile_wall_1x1";
+            var list = Discover(name);
+            var before = Read(list, "[]")[name];
+            Assert((Piece.UsageTagFlags)Field(before, "Usage") == (Piece.UsageTagFlags.Building | Piece.UsageTagFlags.Wall));
+            var changed = Read(list, "- prefab: " + name + "\n  usage: [Decor]");
+            var after = Read(list, (string)Invoke("SerializePolicy", changed, list))[name];
+            Assert((Piece.UsageTagFlags)Field(after, "Usage") == Piece.UsageTagFlags.Decor);
+            Assert(!(bool)Invoke("SameReferenceValues", Invoke("ToReferenceEntry", name, before), Invoke("ToReferenceEntry", name, after)));
+        });
+        Check("server can restrict a public piece and preserve its group while disabled", () =>
+        {
+            const string name = "blackmarble_tile_wall_1x1";
+            var list = Discover(name);
+            var server = Read(list, "- prefab: " + name + "\n  enabled: false\n  access: admin\n  adminGroup: Nature");
+            var client = Read(list, (string)Invoke("SerializePolicy", server, list));
+            Assert(Field(client[name], "Access").ToString() == "Hidden");
+            string exported = (string)Invoke("SerializeFull", client);
+            var enabled = Read(list, exported.Replace("enabled: false", "enabled: true"))[name];
+            Assert(Field(enabled, "Access").ToString() == "Admin" && (string)Field(enabled, "AdminGroup") == "Harness Nature");
+        });
     }
 
     private static object MeasureRectangle(int left, int bottom, int width, int height)

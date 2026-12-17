@@ -23,22 +23,15 @@ internal static class PrefabRuleStore
     private static readonly ISerializer SparseSerializer = new SerializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .WithTypeConverter(new PrefabRequirementYamlConverter())
-        .WithTypeConverter(new ComponentListYamlConverter())
+        .WithTypeConverter(new StringListYamlConverter())
         .ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull)
-        .DisableAliases()
-        .Build();
-
-    private static readonly ISerializer FullSerializer = new SerializerBuilder()
-        .WithNamingConvention(CamelCaseNamingConvention.Instance)
-        .WithTypeConverter(new PrefabRequirementYamlConverter())
-        .WithTypeConverter(new ComponentListYamlConverter())
         .DisableAliases()
         .Build();
 
     private static readonly IDeserializer Deserializer = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .WithTypeConverter(new PrefabRequirementYamlConverter())
-        .WithTypeConverter(new ComponentListYamlConverter())
+        .WithTypeConverter(new StringListYamlConverter())
         .IgnoreUnmatchedProperties()
         .Build();
 
@@ -151,8 +144,12 @@ internal static class PrefabRuleStore
 
     public static bool TryGetRule(string prefabName, out PrefabRule rule)
     {
-        return _activeRules.TryGetValue(prefabName, out rule);
+        // Native seasonal entries must never enter the placement/materialization paths.
+        return _activeRules.TryGetValue(prefabName, out rule) && rule.Season == null;
     }
+
+    internal static bool IsAlwaysInSeason(string name) =>
+        _activeRules.TryGetValue(name, out var rule) && rule.Season == SeasonMode.Always;
 
     public static bool TryWriteFullScaffoldConfigurationFile(out string path, out string error)
     {
@@ -192,9 +189,11 @@ internal static class PrefabRuleStore
         foreach (PrefabDiscovery discovery in discoveries)
         {
             PrefabRule rule = CreateDefaultRule(discovery);
-            if (overrides.TryGetValue(discovery.Name, out PrefabRuleEntry entry))
+            if (overrides.TryGetValue(discovery.Name, out PrefabRuleEntry entry) && !ApplyOverride(rule, entry))
             {
-                ApplyOverride(rule, entry);
+                HarnessPrefabsPlugin.Log.LogWarning(discovery.IsSeasonal
+                    ? $"Keeping vanilla season for '{entry.Prefab}'. Seasonal entries only accept prefab and season (vanilla or always)."
+                    : $"Disabled '{entry.Prefab}' because its access, adminGroup, usage or legacy category is invalid.");
             }
 
             rules[discovery.Name] = rule;
@@ -256,12 +255,14 @@ internal static class PrefabRuleStore
 
     private static PrefabRule CreateDefaultRule(PrefabDiscovery discovery)
     {
+        if (discovery.IsSeasonal) return new PrefabRule { Season = SeasonMode.Vanilla };
+
         PrefabRule rule = MvbpPrefabDefaults.TryCreateRule(discovery, out PrefabRule seededRule)
             ? seededRule
             : new PrefabRule
             {
                 Access = discovery.Access,
-                Category = discovery.Category,
+                AdminGroup = discovery.Category,
                 ClipEverything = discovery.ClipEverything,
                 ClipGround = discovery.ClipGround,
                 AllowedInDungeons = discovery.AllowedInDungeons,
@@ -269,18 +270,79 @@ internal static class PrefabRuleStore
                 Components = new ComponentList(discovery.Components)
             };
 
+        rule.AdditionalUsage = discovery.ComponentUsage | MvbpPrefabDefaults.ExtraUsage(discovery.Name);
         return NormalizeRule(rule);
     }
 
-    private static void ApplyOverride(PrefabRule rule, PrefabRuleEntry entry)
+    private static readonly Dictionary<string, Piece.UsageTagFlags> UsageNames =
+        Enum.GetValues(typeof(Piece.UsageTagFlags)).Cast<Piece.UsageTagFlags>()
+            .ToDictionary(tag => tag.ToString(), StringComparer.OrdinalIgnoreCase);
+
+    private static List<string> FormatUsage(Piece.UsageTagFlags tags) =>
+        UsageNames.Where(pair => (tags & pair.Value) != 0).Select(pair => pair.Key).ToList();
+
+    private static bool TryApplyClassification(PrefabRule rule, PrefabRuleEntry entry)
     {
+        // Only legacy category entries imply access. A tag list never publishes an admin prefab.
         if (entry.Category != null)
         {
-            rule.Category = NormalizeCategory(entry.Category);
-            if (rule.Access != PrefabAccess.Hidden && !entry.Enabled.HasValue)
+            if (!BuildCategories.IsKnown(entry.Category)) return false;
+            if (BuildCategories.IsAdminCategory(entry.Category))
             {
-                rule.Access = ResolveAccess(enabled: true, rule.Category);
+                rule.AdminGroup = entry.Category;
+                rule.Audience = PrefabAccess.Admin;
             }
+            else
+            {
+                rule.Category = entry.Category;
+                rule.Audience = PrefabAccess.Public;
+            }
+        }
+
+        if (entry.Access != null)
+        {
+            if (string.Equals(entry.Access, "public", StringComparison.OrdinalIgnoreCase)) rule.Audience = PrefabAccess.Public;
+            else if (string.Equals(entry.Access, "admin", StringComparison.OrdinalIgnoreCase)) rule.Audience = PrefabAccess.Admin;
+            else return false;
+        }
+        if (entry.AdminGroup != null)
+        {
+            string group = BuildCategories.NormalizeCategory("Harness " + entry.AdminGroup);
+            if (!BuildCategories.IsAdminCategory(group)) return false;
+            rule.AdminGroup = group;
+        }
+        if (entry.Usage != null)
+        {
+            Piece.UsageTagFlags flags = 0;
+            foreach (string name in entry.Usage)
+            {
+                if (string.IsNullOrWhiteSpace(name) || !UsageNames.TryGetValue(name.Trim(), out var tag)) return false;
+                flags |= tag;
+            }
+            if (flags == 0) return false;
+            rule.UsageOverride = flags;
+        }
+        rule.Enabled = entry.Enabled ?? rule.Enabled;
+        return true;
+    }
+
+    private static bool ApplyOverride(PrefabRule rule, PrefabRuleEntry entry)
+    {
+        if (rule.Season != null)
+        {
+            // A mixed rule such as access: admin + season: always must not publish the piece.
+            rule.Season = SeasonMode.Vanilla;
+            if (HasBuildFields(entry) || entry.Components != null) return false;
+            if (entry.Season == null || string.Equals(entry.Season, "vanilla", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.Equals(entry.Season, "always", StringComparison.OrdinalIgnoreCase)) return false;
+            rule.Season = SeasonMode.Always;
+            return true;
+        }
+
+        if (!TryApplyClassification(rule, entry))
+        {
+            rule.Enabled = false;
+            return false;
         }
 
         if (entry.DisplayName != null)
@@ -307,11 +369,7 @@ internal static class PrefabRuleStore
         {
             ApplyFlags(rule, entry.Flags);
         }
-
-        if (entry.Enabled.HasValue)
-        {
-            rule.Access = ResolveAccess(entry.Enabled.Value, rule.Category);
-        }
+        return true;
     }
 
     private static Dictionary<string, PrefabRuleEntry> LoadOverridesFromDisk()
@@ -344,13 +402,24 @@ internal static class PrefabRuleStore
 
     private static void OverlayEntry(PrefabRuleEntry target, PrefabRuleEntry source)
     {
+        target.Season = source.Season ?? target.Season;
         target.Enabled = source.Enabled ?? target.Enabled;
+        // A later legacy category includes its own audience and admin group.
+        if (source.Category != null)
+        {
+            target.Access = null;
+            target.AdminGroup = null;
+        }
+        target.Access = source.Access ?? target.Access;
+        target.AdminGroup = source.AdminGroup ?? target.AdminGroup;
+        target.Usage = source.Usage ?? target.Usage;
         target.Category = source.Category ?? target.Category;
         target.DisplayName = source.DisplayName ?? target.DisplayName;
         target.Description = source.Description ?? target.Description;
         target.CraftingStation = source.CraftingStation ?? target.CraftingStation;
         target.Requirements = source.Requirements ?? target.Requirements;
         target.Flags = source.Flags ?? target.Flags;
+        target.Components = source.Components ?? target.Components;
     }
 
     private static IEnumerable<string> EnumerateOverrideFiles()
@@ -416,11 +485,16 @@ internal static class PrefabRuleStore
             "# HarnessPrefabs prefab overrides.",
             "# Top-level list schema. Copy entries from prefabs.reference.yml.",
             "# Later entries and later prefabs_*.yml files override earlier values for the same prefab.",
+            "# Native seasonal pieces accept only prefab and season. Omit or use vanilla to keep the game calendar.",
+            "# - prefab: piece_maypole",
+            "#   season: always",
             "#",
             "# Full override example:",
             "# - prefab: barrell # Internal prefab name.",
             "#   enabled: true # true exposes it; false hides/overrides it off.",
-            "#   category: Furniture # Public category, or one of the three admin-only Harness groups.",
+            "#   access: public # public or admin. Omit to keep the default.",
+            "#   usage: [Furniture, Decor] # Public Hammer filters. Omit for automatic tags.",
+            "#   adminGroup: Props # For admin access only: Nature, Structures or Props.",
             "#   displayName: Barrel # Optional in-game piece name. Empty uses prefab name.",
             "#   description: \"\" # Optional in-game tooltip/body text.",
             "#   craftingStation: Workbench # None, Workbench, Forge, Stonecutter, BlackForge, etc.",
@@ -441,6 +515,9 @@ internal static class PrefabRuleStore
         StringBuilder builder = new();
         builder.AppendLine($"# Generated by {HarnessPrefabsPlugin.ModName}: {DomainName} {label}.");
         builder.AppendLine($"# Do not edit this generated file directly. Copy entries into {OverrideFileName} or {DomainName}_*.yml.");
+        builder.AppendLine("# access: public or admin. adminGroup: Nature, Structures or Props. enabled: false hides either.");
+        builder.AppendLine("# Optional usage tags for public pieces: " + string.Join(", ", UsageNames.Keys) + ".");
+        builder.AppendLine("# Native seasonal pieces only accept prefab and season: vanilla (default) or always (year-round).");
         builder.AppendLine(label.Equals("full scaffold", StringComparison.OrdinalIgnoreCase)
             ? "# Schema: top-level list. flags = clipEverything, clipGround, allowedInDungeons, canBeRemoved."
             : "# Schema: top-level list. Reference omits full-only fields: displayName, description, flags, components.");
@@ -533,7 +610,12 @@ internal static class PrefabRuleStore
     // are cloned by ToReferenceEntry so in-place edits cannot mutate the snapshot.
     private static bool SameReferenceValues(PrefabRuleEntry a, PrefabRuleEntry b)
     {
-        if (a.Enabled != b.Enabled || a.Category != b.Category || a.CraftingStation != b.CraftingStation)
+        if (a.Season != b.Season || a.Enabled != b.Enabled || a.Access != b.Access || a.AdminGroup != b.AdminGroup ||
+            a.CraftingStation != b.CraftingStation)
+        {
+            return false;
+        }
+        if (a.Usage != b.Usage && (a.Usage == null || b.Usage == null || !a.Usage.SequenceEqual(b.Usage)))
         {
             return false;
         }
@@ -563,14 +645,7 @@ internal static class PrefabRuleStore
 
     private static PrefabRuleEntry ToReferenceEntry(string prefabName, PrefabRule rule)
     {
-        PrefabRuleEntry entry = new()
-        {
-            Prefab = prefabName,
-            Enabled = rule.Access != PrefabAccess.Hidden,
-            Category = rule.Category,
-            CraftingStation = rule.CraftingStation,
-            Requirements = PrefabRequirementParser.Clone(rule.Requirements)
-        };
+        PrefabRuleEntry entry = ToBuildEntry(prefabName, rule);
 
         if (IsNone(entry.CraftingStation))
         {
@@ -592,15 +667,25 @@ internal static class PrefabRuleStore
             Prefab = prefabName
         };
 
-        if (rule.Access != defaultRule.Access)
+        if (rule.Season != null)
         {
-            entry.Enabled = rule.Access != PrefabAccess.Hidden;
+            if (rule.Season != defaultRule.Season) entry.Season = "always";
+            return entry;
         }
 
-        if (!string.Equals(rule.Category, defaultRule.Category, StringComparison.Ordinal))
+        if (rule.Enabled != defaultRule.Enabled)
         {
-            entry.Category = rule.Category;
+            entry.Enabled = rule.Enabled;
         }
+
+        if (rule.MenuCategory != defaultRule.MenuCategory || rule.Audience != defaultRule.Audience)
+        {
+            // Keep native selection and visibility consistent with category-only peers.
+            entry.Category = rule.MenuCategory;
+            entry.Access = rule.Audience == PrefabAccess.Public ? "public" : "admin";
+            if (rule.Audience == PrefabAccess.Admin) entry.AdminGroup = ShortGroup(rule);
+        }
+        if (rule.UsageOverride.HasValue) entry.Usage = FormatUsage(rule.UsageOverride.Value);
 
         if (!string.Equals(rule.DisplayName, defaultRule.DisplayName, StringComparison.Ordinal))
         {
@@ -630,20 +715,34 @@ internal static class PrefabRuleStore
         return entry;
     }
 
-    private static PrefabRuleEntry ToFullEntry(string prefabName, PrefabRule rule)
+    private static string ShortGroup(PrefabRule rule) => rule.AdminGroup.Substring("Harness ".Length);
+
+    private static PrefabRuleEntry ToBuildEntry(string prefabName, PrefabRule rule)
     {
+        if (rule.Season != null)
+            return new PrefabRuleEntry { Prefab = prefabName, Season = rule.Season == SeasonMode.Always ? "always" : "vanilla" };
+
         return new PrefabRuleEntry
         {
             Prefab = prefabName,
-            Enabled = rule.Access != PrefabAccess.Hidden,
-            Category = rule.Category,
-            DisplayName = rule.DisplayName,
-            Description = rule.Description,
+            Enabled = rule.Enabled,
+            Access = rule.Audience == PrefabAccess.Public ? "public" : "admin",
+            AdminGroup = rule.Audience == PrefabAccess.Admin ? ShortGroup(rule) : null,
+            Usage = rule.Audience == PrefabAccess.Public ? FormatUsage(rule.Usage) : null,
             CraftingStation = rule.CraftingStation,
-            Requirements = PrefabRequirementParser.Clone(rule.Requirements),
-            Flags = FormatFlags(rule),
-            Components = new ComponentList(rule.Components)
+            Requirements = PrefabRequirementParser.Clone(rule.Requirements)
         };
+    }
+
+    private static PrefabRuleEntry ToFullEntry(string prefabName, PrefabRule rule)
+    {
+        PrefabRuleEntry entry = ToBuildEntry(prefabName, rule);
+        if (entry.Season != null) return entry;
+        entry.DisplayName = rule.DisplayName;
+        entry.Description = rule.Description;
+        entry.Flags = FormatFlags(rule);
+        entry.Components = new ComponentList(rule.Components);
+        return entry;
     }
 
     private static List<PrefabRuleEntry> ToFullEntries(IReadOnlyDictionary<string, PrefabRule> rules)
@@ -671,13 +770,16 @@ internal static class PrefabRuleStore
             .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
             .ThenBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => ToSyncedOverrideEntry(pair.Key, pair.Value, defaults[pair.Key]))
-            .Where(HasSyncedOverrideFields)
+            .Where(entry => entry.Season != null || HasBuildFields(entry))
             .ToList();
     }
 
-    private static bool HasSyncedOverrideFields(PrefabRuleEntry entry)
+    private static bool HasBuildFields(PrefabRuleEntry entry)
     {
         return entry.Enabled.HasValue ||
+               entry.Access != null ||
+               entry.AdminGroup != null ||
+               entry.Usage != null ||
                entry.Category != null ||
                entry.DisplayName != null ||
                entry.Description != null ||
@@ -727,11 +829,6 @@ internal static class PrefabRuleStore
     {
         rule.Category = NormalizeCategory(rule.Category);
 
-        if (rule.Access != PrefabAccess.Hidden)
-        {
-            rule.Access = ResolveAccess(enabled: true, rule.Category);
-        }
-
         rule.DisplayName ??= "";
         rule.Description ??= "";
         rule.CraftingStation = string.IsNullOrWhiteSpace(rule.CraftingStation) ? "None" : rule.CraftingStation.Trim();
@@ -753,6 +850,9 @@ internal static class PrefabRuleStore
     private static void NormalizeEntry(PrefabRuleEntry entry)
     {
         entry.Prefab = NormalizePrefabName(entry.Prefab ?? "");
+        entry.Season = entry.Season?.Trim();
+        entry.Access = entry.Access?.Trim();
+        entry.AdminGroup = entry.AdminGroup?.Trim();
         entry.Category = entry.Category == null ? null : NormalizeCategory(entry.Category);
         entry.DisplayName = entry.DisplayName?.Trim();
         entry.Description = entry.Description?.Trim();
@@ -781,16 +881,6 @@ internal static class PrefabRuleStore
         }
 
         return BuildCategories.NormalizeCategory(category);
-    }
-
-    private static PrefabAccess ResolveAccess(bool enabled, string category)
-    {
-        if (!enabled)
-        {
-            return PrefabAccess.Hidden;
-        }
-
-        return BuildCategories.IsAdminCategory(category) ? PrefabAccess.Admin : PrefabAccess.Public;
     }
 
     private static void ApplyFlags(PrefabRule rule, string? flags)
@@ -850,7 +940,7 @@ internal static class PrefabRuleStore
 
     private static string SerializeFull(IReadOnlyDictionary<string, PrefabRule> rules)
     {
-        return FullSerializer.Serialize(ToFullEntries(rules));
+        return SparseSerializer.Serialize(ToFullEntries(rules));
     }
 
     private static string SerializePolicy(IReadOnlyDictionary<string, PrefabRule> rules, IReadOnlyCollection<PrefabDiscovery> discoveries)
@@ -955,17 +1045,24 @@ internal static class PrefabRuleStore
         }
     }
 
-    private sealed class ComponentListYamlConverter : IYamlTypeConverter
+    private sealed class StringListYamlConverter : IYamlTypeConverter
     {
         public bool Accepts(Type type)
         {
-            return type == typeof(ComponentList);
+            return type == typeof(ComponentList) || type == typeof(List<string>);
         }
 
         public object ReadYaml(IParser parser, Type type, ObjectDeserializer rootDeserializer)
         {
+            bool usage = type == typeof(List<string>);
             if (!parser.TryConsume<SequenceStart>(out _))
             {
+                if (usage)
+                {
+                    // A malformed tag list must only disable the affected prefab.
+                    parser.SkipThisAndNestedEvents();
+                    return new List<string>();
+                }
                 Scalar scalar = parser.Consume<Scalar>();
                 throw new YamlException(
                     scalar.Start,
@@ -973,27 +1070,32 @@ internal static class PrefabRuleStore
                     "Prefab components must use a YAML sequence, for example 'components: [Piece, WearNTear]'.");
             }
 
-            ComponentList components = new();
+            List<string> values = usage ? new List<string>() : new ComponentList();
             while (!parser.Accept<SequenceEnd>(out _))
             {
-                Scalar scalar = parser.Consume<Scalar>();
-                if (!string.IsNullOrWhiteSpace(scalar.Value))
+                if (usage && !parser.Accept<Scalar>(out _))
                 {
-                    components.Add(scalar.Value.Trim());
+                    parser.SkipThisAndNestedEvents();
+                    values.Add("");
+                    continue;
+                }
+                Scalar scalar = parser.Consume<Scalar>();
+                if (usage || !string.IsNullOrWhiteSpace(scalar.Value))
+                {
+                    values.Add(scalar.Value.Trim());
                 }
             }
 
             parser.Consume<SequenceEnd>();
-            return components;
+            return values;
         }
 
         public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer serializer)
         {
-            ComponentList components = (ComponentList)value!;
             emitter.Emit(new SequenceStart(AnchorName.Empty, TagName.Empty, isImplicit: true, SequenceStyle.Flow));
-            foreach (string component in components)
+            foreach (string name in (List<string>)value!)
             {
-                emitter.Emit(new Scalar(component));
+                emitter.Emit(new Scalar(name));
             }
 
             emitter.Emit(new SequenceEnd());

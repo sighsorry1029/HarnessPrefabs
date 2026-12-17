@@ -31,9 +31,26 @@ internal static class BuildCategories
         [Stonecutter] = Stonecutter,
         ["Stonecutter"] = Stonecutter,
         [Furniture] = Furniture,
+        ["DeepNorth"] = "DeepNorth",
+        ["Feasts"] = "Feasts",
+        ["Food"] = "Food",
+        ["Meads"] = "Meads",
         [HarnessProps] = HarnessProps,
         [HarnessNature] = HarnessNature,
         [HarnessStructures] = HarnessStructures
+    };
+
+    public static bool IsKnown(string name) => CanonicalNames.ContainsKey(name);
+
+    public static Piece.UsageTagFlags BaseUsage(string category) => category switch
+    {
+        Crafting => Piece.UsageTagFlags.Crafting,
+        Building or Stonecutter => Piece.UsageTagFlags.Building,
+        Furniture => Piece.UsageTagFlags.Furniture,
+        "Feasts" => Piece.UsageTagFlags.Feasts,
+        "Food" => Piece.UsageTagFlags.Food,
+        "Meads" => Piece.UsageTagFlags.Meads,
+        _ => Piece.UsageTagFlags.Misc
     };
 
     public static bool IsAdminCategory(string categoryName)
@@ -65,6 +82,7 @@ internal static class PrefabSortPolicy
     public static IEnumerable<PrefabDiscovery> SortForHammer(IEnumerable<PrefabDiscovery> discoveries)
     {
         return discoveries
+            .Where(discovery => !discovery.IsSeasonal)
             .Select(discovery => (Discovery: discovery, Key: CreateSortKey(discovery)))
             .OrderBy(entry => entry.Key.CategoryOrder)
             .ThenBy(entry => entry.Key.CategoryName, StringComparer.OrdinalIgnoreCase)
@@ -78,7 +96,7 @@ internal static class PrefabSortPolicy
     private static (int CategoryOrder, string CategoryName, int BucketOrder, string BucketName, string DisplayName) CreateSortKey(PrefabDiscovery discovery)
     {
         bool hasRule = PrefabRuleStore.TryGetRule(discovery.Name, out PrefabRule rule);
-        string category = BuildCategories.NormalizeCategory(hasRule ? rule.Category : discovery.Category);
+        string category = BuildCategories.NormalizeCategory(hasRule ? rule.MenuCategory : discovery.Category);
         ComponentList components = hasRule && rule.Components is { Count: > 0 }
             ? rule.Components
             : discovery.Components;

@@ -18,17 +18,33 @@ Equip the Hammer and open the build menu. Public pieces appear in the usual cate
 
 ## Choose what players can build
 
-After loading a world, open `BepInEx/config/HarnessPrefabs/` on the host or server. Find a piece in the generated `prefabs.reference.yml` and copy its entry into `prefabs.yml`. For example, this puts the decorative barrel in Furniture and sets its cost to four Fine Wood.
+After loading a world, open `BepInEx/config/HarnessPrefabs/` on the host or server. Find a piece in `prefabs.reference.yml` and copy its entry into `prefabs.yml`. This example lists the decorative barrel under both Furniture and Decor for everyone.
 
 ```yaml
 - prefab: barrell
   enabled: true
-  category: Furniture
-  requirements:
-    - FineWood: 4
+  access: public
+  usage: [Furniture, Decor]
+
+- prefab: Beech1
+  access: admin
+  adminGroup: Nature
 ```
 
-Use a Harness category to reserve a piece for admins, or set `enabled: false` to hide it. For a list of pieces with their current settings, run `harnessprefabs:full` in the in-game console to generate `prefabs.full.yml`.
+- Set `access: admin` to reserve a piece for admins in debug mode. Choose `Nature`, `Structures`, or `Props` with `adminGroup`. Set `enabled: false` to hide a piece from everyone.
+- Omit `usage` for automatic filters. A list replaces the tags HarnessPrefabs adds and preserves tags from the game and other mods. Changing tags alone keeps the current access level.
+- Existing `category` entries still work. Run `harnessprefabs:full` in the console to generate `prefabs.full.yml` with current settings.
+
+### Seasonal pieces
+
+To make a seasonal piece available year-round, copy its entry from `prefabs.reference.yml` to `prefabs.yml` or `prefabs_seasonal.yml` on the host or server.
+
+```yaml
+- prefab: piece_maypole
+  season: always
+```
+
+Use `season: vanilla` or remove the override to restore the game calendar. Seasonal entries accept only `prefab` and `season`. Players still need to discover the materials and crafting station. The `Seasonal` usage tag only controls the Hammer filter.
 
 ## Equipment and crafting
 
@@ -39,6 +55,8 @@ These features are enabled by default. Their settings are in `BepInEx/config/sig
 - Supported beds that players build can serve as spawn points. Before removing the mod, claim a vanilla bed and empty any fermenting barrels.
 
 ## Compatibility
+
+DataForge keeps custom Hammer layouts. To move a piece already listed there, edit the active `hammerLayout.on.yml` or `hammerLayout.off.yml`.
 
 HarnessPrefabs runs without Jötunn. MoreVanillaBuildPrefabs, the source of many of the default build rules, is incompatible with HarnessPrefabs. If another mod handles armor stand interactions, turn off `Enable Armor Stand Equipment Swap` in HarnessPrefabs.
 

@@ -102,7 +102,8 @@ internal static partial class MvbpPrefabDefaults
         rule = new PrefabRule
         {
             Access = access,
-            Category = ResolveCategory(discovery.Name, seed, access),
+            Category = MapPublicCategory(seed.Category),
+            AdminGroup = MapAdminCategory(discovery.Name, seed),
             DisplayName = access == PrefabAccess.Public ? ResolvePublicDisplayName(discovery, seed) : "",
             Description = access == PrefabAccess.Public ? ResolvePublicDescription(discovery, seed) : "",
             CraftingStation = seed.CraftingStation,
@@ -312,14 +313,37 @@ internal static partial class MvbpPrefabDefaults
         return seed.Enabled ? PrefabAccess.Public : PrefabAccess.Admin;
     }
 
-    private static string ResolveCategory(string prefabName, MvbpPrefabDefault seed, PrefabAccess access)
+    // Curated by prefab identity. A hanging banner can have "door" in its name,
+    // and the second stone floor is registered as a fracture.
+    internal static Piece.UsageTagFlags ExtraUsage(string name)
     {
-        if (access == PrefabAccess.Public)
+        string group = GetPieceGroup(name);
+        return group switch
         {
-            return MapPublicCategory(seed.Category);
-        }
-
-        return MapAdminCategory(prefabName, seed);
+            "Fire" or "Brazier" or "Torch" => Piece.UsageTagFlags.Lighting,
+            "Banner" or "Rug" or "Statue" => Piece.UsageTagFlags.Decor,
+            _ => name switch
+            {
+                "BogWitch_Fire_Pit" or "MountainKit_brazier_purple" => Piece.UsageTagFlags.Lighting,
+                "blackmarble_floor_large" or "blackmarble_tile_floor_1x1" or "blackmarble_tile_floor_2x2"
+                    or "dvergrprops_wood_floor" or "stone_floor" or "stoneblock_fracture" => Piece.UsageTagFlags.Floor,
+                "blackmarble_tile_wall_1x1" or "blackmarble_tile_wall_2x2" or "blackmarble_tile_wall_2x4"
+                    or "dvergrprops_wood_wall" or "piece_dvergr_wood_wall"
+                    or "goblin_woodwall_1m" or "goblin_woodwall_2m" => Piece.UsageTagFlags.Wall,
+                "goblin_roof_45d" or "goblin_roof_45d_corner" or "goblin_roof_cap"
+                    or "turf_roof" or "turf_roof_top" => Piece.UsageTagFlags.Roof,
+                "blackmarble_stair_corner" or "blackmarble_stair_corner_left" or "dvergrprops_wood_stair"
+                    or "dvergrtown_stair_corner_wood_left" or "goblin_stairs" or "goblin_stepladder" => Piece.UsageTagFlags.Stairs,
+                "blackmarble_base_2" or "blackmarble_column_3" or "blackmarble_out_2" or "blackmarble_post01"
+                    or "blackmarble_slope_1x2" or "blackmarble_slope_inverted_1x2"
+                    or "dvergrprops_wood_beam" or "dvergrprops_wood_pole" or "piece_dvergr_pole"
+                    or "dvergrtown_arch" or "goblin_pole" or "goblin_pole_small" or "wood_ledge" => Piece.UsageTagFlags.Architecture,
+                "blackmarble_head_big01" or "blackmarble_head_big02" or "blackmarble_head01"
+                    or "blackmarble_head02" or "sign_notext" or "dvergrprops_hooknchain" => Piece.UsageTagFlags.Decor,
+                "goblin_fence" or "dverger_guardstone" => Piece.UsageTagFlags.Defense,
+                _ => 0
+            }
+        };
     }
 
     private static string MapPublicCategory(string category)

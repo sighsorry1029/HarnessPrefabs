@@ -31,6 +31,7 @@ internal static class PrefabBuildManager
         }
 
         RemoveAddedPieces(ObjectDB.instance ? GetHammerPieceTable() : null);
+        SeasonalPieces.Restore();
         PrefabPlacementPatchRegistry.Clear();
         HarnessPrefabsPlacedPiecePatches.ResetMaterializedPrefabNames();
         _lastHarnessHammerTabsEnabled = null;
@@ -43,6 +44,7 @@ internal static class PrefabBuildManager
     {
         if (!ReferenceEquals(_materializationScene, scene)) return;
         RemoveAddedPieces(ObjectDB.instance ? GetHammerPieceTable() : null);
+        SeasonalPieces.Restore();
         PrefabCategoryRegistry.Clear();
         PrefabPlacementPatchRegistry.Clear();
         PrefabRuleStore.ClearReferenceRows();
@@ -84,7 +86,8 @@ internal static class PrefabBuildManager
             return;
         }
 
-        string fullRefreshSignature = BuildFullRefreshSignature(hammer);
+        List<GameObject> seasonal = SeasonalPieces.Find(hammer);
+        string fullRefreshSignature = BuildFullRefreshSignature(hammer, seasonal);
         if (_hasCompletedFullRefresh &&
             PrefabRuleStore.HasCachedDiscoveries &&
             string.Equals(_lastFullRefreshSignature, fullRefreshSignature, StringComparison.Ordinal))
@@ -109,12 +112,14 @@ internal static class PrefabBuildManager
             existingBuildableCount = existingBuildables.Count;
             afterExisting = total.ElapsedMilliseconds;
             List<PrefabDiscovery> discoveries = PrefabClassifier.Discover(CollectScenePrefabs(), existingBuildables);
+            foreach (GameObject prefab in seasonal)
+                discoveries.Add(new PrefabDiscovery { Name = prefab.name, Prefab = prefab, IsSeasonal = true });
             discoveryCount = discoveries.Count;
             afterDiscover = total.ElapsedMilliseconds;
             PrefabRuleStore.LoadRulesForCurrentAuthority(discoveries);
             afterRules = total.ElapsedMilliseconds;
             ApplyActiveRulesToHammer(hammer, discoveries);
-            _lastFullRefreshSignature = BuildFullRefreshSignature(hammer);
+            _lastFullRefreshSignature = BuildFullRefreshSignature(hammer, seasonal);
             _hasCompletedFullRefresh = true;
         }
         catch (Exception ex)
@@ -203,6 +208,9 @@ internal static class PrefabBuildManager
 
     private static void ApplyActiveRulesToHammer(PieceTable hammer, IReadOnlyCollection<PrefabDiscovery> discoveries)
     {
+        bool seasonChanged = SeasonalPieces.Apply(hammer, discoveries);
+        Player player = Player.m_localPlayer;
+        Piece selected = seasonChanged && player && player.GetBuildTool() == hammer ? player.GetSelectedPiece() : null;
         _lastHarnessHammerTabsEnabled = HarnessPrefabsPlugin.HarnessHammerTabsEnabled;
         RemoveAddedPieces(hammer);
         PrefabCategoryRegistry.Clear();
@@ -240,9 +248,14 @@ internal static class PrefabBuildManager
         }
 
 
-        if (Player.m_localPlayer)
+        if (player)
         {
-            UpdateAvailablePieces(Player.m_localPlayer);
+            if (seasonChanged) SeasonalPieces.RefreshUnlocks();
+            UpdateAvailablePieces(player);
+            // Native selection stores grid coordinates. Never let a different piece
+            // silently take the selected slot after a change in seasonal availability.
+            if (selected && player.GetSelectedPiece() != selected && !player.SetSelectedPiece(selected))
+                player.SetSelectedPiece(new Vector2Int(-1, -1));
             PrefabCategoryRegistry.RefreshUi();
         }
     }
@@ -316,7 +329,7 @@ internal static class PrefabBuildManager
         piece.m_enabled = true;
         piece.m_name = string.IsNullOrWhiteSpace(rule.DisplayName) ? prefab.name : rule.DisplayName;
         piece.m_description = string.IsNullOrWhiteSpace(rule.Description) ? "" : rule.Description;
-        PrefabCategoryRegistry.Assign(piece, rule.Category);
+        PrefabCategoryRegistry.Assign(piece, rule);
         piece.m_groundOnly = false;
         piece.m_groundPiece = false;
         piece.m_cultivatedGroundOnly = false;
@@ -602,7 +615,7 @@ internal static class PrefabBuildManager
         return table && hammer && ReferenceEquals(table, hammer);
     }
 
-    private static string BuildFullRefreshSignature(PieceTable hammer)
+    private static string BuildFullRefreshSignature(PieceTable hammer, List<GameObject> seasonal)
     {
         StringBuilder builder = new();
         builder.Append("source=").Append(HarnessPrefabsPlugin.IsSourceOfTruth).Append(';');
@@ -611,6 +624,8 @@ internal static class PrefabBuildManager
         AppendPrefabNames(builder, "znet", ZNetScene.instance.m_prefabs);
         AppendPrefabNames(builder, "nonnv", ZNetScene.instance.m_nonNetViewPrefabs);
         AppendPieceTableMembership(builder, hammer);
+        foreach (GameObject prefab in seasonal)
+            builder.Append("season=").Append(prefab.GetInstanceID()).AppendLine();
         return builder.ToString();
     }
 

@@ -245,8 +245,22 @@ internal static class PrefabClassifier
             ClipGround = clipGround,
             AllowedInDungeons = false,
             Components = new ComponentList(components),
+            ComponentUsage = GetComponentUsage(snapshot),
             Prefab = prefab
         };
+    }
+
+    private static Piece.UsageTagFlags GetComponentUsage(ComponentSnapshot snapshot)
+    {
+        Piece.UsageTagFlags usage = 0;
+        if (snapshot.Has(typeof(Container), true)) usage |= Piece.UsageTagFlags.Storage;
+        if (snapshot.Has(typeof(Door), false)) usage |= Piece.UsageTagFlags.Doors;
+        if (snapshot.Has(typeof(TeleportWorld), false) || snapshot.Has(typeof(Ship), false) || snapshot.Has(typeof(Vagon), false))
+            usage |= Piece.UsageTagFlags.Transport;
+        if (snapshot.Has(typeof(ArmorStand), false)) usage |= Piece.UsageTagFlags.Decor;
+        if (snapshot.Has(typeof(Fireplace), false) || snapshot.Has(typeof(Demister), true))
+            usage |= Piece.UsageTagFlags.Lighting;
+        return usage;
     }
 
     private static List<string> CollectComponents(ComponentSnapshot snapshot)

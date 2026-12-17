@@ -50,8 +50,7 @@ internal static class PrefabCategoryRegistry
         {
             foreach (List<Piece> pieces in _selectionPieces)
                 for (int i = pieces.Count - 1; i >= 0; i--)
-                    if (Categories.TryGetValue(pieces[i], out string category) &&
-                        BuildCategories.IsAdminCategory(category))
+                    if (Categories.ContainsKey(pieces[i]))
                         pieces.RemoveAt(i);
             _selectionPieces = null;
         }
@@ -72,8 +71,7 @@ internal static class PrefabCategoryRegistry
         _selectionPieces = piecesByCategory;
         foreach (Piece piece in OrderedPieces)
         {
-            if (!piece || !Categories.TryGetValue(piece, out string category) ||
-                !BuildCategories.IsAdminCategory(category)) continue;
+            if (!piece) continue;
             int index = (int)piece.m_category;
             // UpdateAvailable rebuilds these lists, and OrderedPieces is unique.
             if (index >= 0 && index < piecesByCategory.Count)
@@ -92,12 +90,15 @@ internal static class PrefabCategoryRegistry
         Clear();
     }
 
-    public static void Assign(Piece piece, string categoryName)
+    public static void Assign(Piece piece, PrefabRule rule)
     {
-        string name = BuildCategories.NormalizeCategory(categoryName);
-        if (!Categories.ContainsKey(piece)) OrderedPieces.Add(piece);
-        Categories[piece] = name;
-        piece.m_category = name switch
+        if (rule.Access == PrefabAccess.Admin)
+        {
+            if (!Categories.ContainsKey(piece)) OrderedPieces.Add(piece);
+            Categories[piece] = rule.AdminGroup;
+        }
+        // Selection still uses one native category, independent of the visible usage filters.
+        piece.m_category = rule.MenuCategory switch
         {
             BuildCategories.Crafting => Piece.PieceCategory.Crafting,
             BuildCategories.Building => Piece.PieceCategory.BuildingWorkbench,
@@ -112,39 +113,10 @@ internal static class PrefabCategoryRegistry
         if (AddedUsage.TryGetValue(piece, out Piece.UsageTagFlags previous))
             piece.m_usage &= ~previous;
         Piece.UsageTagFlags original = piece.m_usage;
-        if (!BuildCategories.IsAdminCategory(name))
-            piece.m_usage |= GetPublicUsage(piece);
+        if (rule.Access == PrefabAccess.Public)
+            piece.m_usage |= rule.Usage;
         if (piece.m_usage == 0) piece.m_usage = Piece.UsageTagFlags.Misc;
         AddedUsage[piece] = piece.m_usage & ~original;
-    }
-
-    private static Piece.UsageTagFlags GetPublicUsage(Piece piece)
-    {
-        // Native Categories filters use m_usage rather than m_category. Run only
-        // during registration/refresh, never while drawing the menu each frame.
-        Piece.UsageTagFlags usage = piece.m_category switch
-        {
-            Piece.PieceCategory.Crafting => Piece.UsageTagFlags.Crafting,
-            Piece.PieceCategory.BuildingWorkbench or Piece.PieceCategory.BuildingStonecutter => Piece.UsageTagFlags.Building,
-            Piece.PieceCategory.Furniture => Piece.UsageTagFlags.Furniture,
-            Piece.PieceCategory.Feasts => Piece.UsageTagFlags.Feasts,
-            Piece.PieceCategory.Food => Piece.UsageTagFlags.Food,
-            Piece.PieceCategory.Meads => Piece.UsageTagFlags.Meads,
-            Piece.PieceCategory.Misc => Piece.UsageTagFlags.Misc,
-            _ => 0
-        };
-        if (piece.GetComponentInChildren<Container>(true)) usage |= Piece.UsageTagFlags.Storage;
-        if (piece.GetComponent<Door>()) usage |= Piece.UsageTagFlags.Doors;
-        if (piece.GetComponent<TeleportWorld>() || piece.GetComponent<Ship>() || piece.GetComponent<Vagon>())
-            usage |= Piece.UsageTagFlags.Transport;
-        if (piece.GetComponent<ArmorStand>()) usage |= Piece.UsageTagFlags.Decor;
-
-        string prefabName = HarnessPrefabsRuntime.NormalizePrefabName(piece.name);
-        string group = MvbpPrefabDefaults.GetPieceGroup(prefabName);
-        if (piece.GetComponent<Fireplace>() || piece.GetComponentInChildren<Demister>(true) ||
-            group is "Fire" or "Brazier" or "Torch" || prefabName == "MountainKit_brazier_purple")
-            usage |= Piece.UsageTagFlags.Lighting;
-        return usage;
     }
 
     public static void RefreshUi()
@@ -299,7 +271,6 @@ internal static class PrefabCategoryRegistry
             if (!HarnessPrefabsPlugin.HarnessHammerTabsEnabled) return;
             foreach (Piece piece in OrderedPieces)
                 if (piece && Categories.TryGetValue(piece, out string category) &&
-                    BuildCategories.IsAdminCategory(category) &&
                     (tagId == -1 || TagIds[category] == tagId))
                     resultOut.Add(piece);
         }
